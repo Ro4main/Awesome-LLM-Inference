@@ -1,10 +1,86 @@
-# DeepSeek/Multi-head Latent Attention(MLA) 论文优先级排序
+# 注意力架构总览：压缩 / 稀疏 / 线性三条正交路线 · 兼 MLA 章节论文优先级
 
-基于**对 MLA 机制的原创性贡献、思想突破性、工业落地价值**三个维度，将本章节 14 篇论文/项目按 **MLA 理论演进 → MLA 生态迁移 → MLA 工程落地** 三大脉络分为三级。
-
-> 本章节是 Awesome-LLM-Inference 中唯一以**单一架构创新**命名的专题，反映了 MLA 已成为大模型注意力机制的新范式。14 篇作品构成 DeepSeek 全栈工程能力（算法-算子-通信-存储）的完整剖面。
+> 本文原来只是「DeepSeek/MLA 章节 14 篇论文的优先级排序」，但随着对前沿模型（DeepSeek / GLM / Qwen / Kimi / MiniMax）架构演进的梳理，范围已扩展到**注意力架构的三条正交技术路线**。因此改名为「注意力架构总览」，结构如下：
+>
+> - 第一部分：三条正交技术路线（压缩 / 稀疏 / 线性）——概念框架
+> - 第二部分：三路线 × 五厂商 版本对照与演进轨迹
+> - 第三部分：历史发展进程（时间线）
+> - 第四部分：MLA 章节 14 篇论文优先级排序（原内容）
 
 ---
+
+# 第一部分：三条正交技术路线
+
+注意力优化的本质，是让「注意力更便宜」。而「贵」有三种来源，对应三条**正交、可组合**的技术轴：
+
+| 轴 | 攻击的成本因子 | 旗舰代表 | 同族其他 | 何时划算 |
+|:---:|------|------|------|------|
+| **压缩** | 缩小每个 KV 的**体积**（容量 + 解码带宽） | **MLA**（低秩潜变量） | GQA / MQA、KV 量化 | 任何上下文长度都受益，是基座 |
+| **稀疏** | 减少**保留 / 读取**的条目数（有效序列长度） | **DSA**（DeepSeek Sparse Attention） | CSA / HCA、SWA、NSA、MiniMax-MSA、Qwen-QSA | 只有长上下文才划算 |
+| **线性** | 把「序列长度」项换成**固定大小状态** | **KDA**（Kimi Delta Attention） | Gated DeltaNet、Lightning Attention、SSM/Mamba | 超长 / 流式最值，需混合补精度 |
+
+## 关键概念澄清
+
+- **总成本公式**：`显存 ≈ 批次 B × 序列长度 L × 层数 l × 每 token 每层字节`
+  - 压缩轴 → 打「每 token 每层字节」
+  - 稀疏轴 → 打「有效保留 / 读取的条目数」
+  - 线性轴 → 直接把「序列长度 L」换成 O(1) 状态
+- **注意**：不是「都要存 KV Cache」。压缩、稀疏仍保留随序列增长的 KV Cache；**线性注意力根本不存增长型缓存**，只维护固定大小的循环状态。
+- **正交不代表等价**：三条轴可叠加，但叠加机制不同：
+  - 压缩 × 稀疏：同一份 cache 上层内直接叠（DSA 在 MLA 的 latent 上做选择）→ DeepSeek V3.2 / V4
+  - 线性 × 全注意力：层间混合，不是层内叠加（KDA 层与 MLA/GQA 层交替）→ Kimi K3、Qwen3.8
+- **补充第四轴（较弱）**：跨层 / 深度共享（YOCO、CLA、MiniCache：多层共用 KV），目前多见于研究，暂非主力。
+
+---
+
+# 第二部分：三路线 × 五厂商 版本对照
+
+| 厂商 | 压缩路线（缩每 token 体积） | 稀疏路线（省保留 / 读取） | 线性路线（消增长缓存） | 最新主力 |
+|------|------|------|------|------|
+| **DeepSeek** | V2 `MLA` → V3 `MLA+MoE` | V3.2 `DSA` → V4 `CSA+HCA` | V4.1-Flash 引入 `SWA`（滑窗，非纯线性） | V4-Pro / V4.1-Flash（2026.04/09，1M ctx） |
+| **GLM 智谱** | GLM-5 `MLA` + Muon Split | GLM-5.2 / 5.3 `DSA` | GLM-5.3-Flash `KDA` | GLM-5.4（Loop Transformer） |
+| **Kimi 月之暗面** | K2 / 2.5 / 2.6 `MLA` → K3 `Gated MLA` | K3.1 `Gated DSA` | K3 `KDA` | K3.1 Pro（2026.10） |
+| **Qwen 阿里** | 从未用 MLA（Qwen3 起是 `GQA`） | Qwen3.8 `QSA` / `GQA` | Qwen3-Next → 3.5 → 3.8 `GDN`（Gated DeltaNet） | Qwen4-Max（2026.11）/ 开源 Qwen3.8 |
+| **MiniMax** | M2 `GQA`（唯一的纯全注意力） | M3 `MSA`（自研稀疏） | MiniMax-01 / M1 `Lightning Attention` | M3（2026.06） |
+
+> 注：压缩这一列把 GQA 也算进来，因为它和 MLA 是同一根轴（都在「缩每 token 体积」）。
+
+## 每家演进轨迹（一句话一条）
+
+- **DeepSeek**：`GQA → MLA(V2) → MLA+MoE(V3) → +DSA(V3.2) → CSA+HCA(V4)` —— 始终在压缩血统上叠稀疏，最「纯种 MLA 派」。
+- **GLM**：`GQA(4/4.5/4.6) → MLA(5) → DSA(5.2/5.3) → KDA+DSA(5.3-Flash)` —— 中途补上 MLA，再稀疏、再线性，路径最「补课」。
+- **Kimi**：`MLA(K2/2.5/2.6) → KDA+GatedMLA(K3) → KDA+GatedDSA(K3.1)` —— MLA 起家，转向「线性为主 + MLA 保底」的混合。
+- **Qwen**：`GQA(Qwen3) → GDN混合(3-Next) → GDN+QSA/GQA(3.8)` —— 从未走 MLA，从 GQA 直接跳到线性混合。
+- **MiniMax**：`Lightning混合(01/M1) → GQA(M2) → MSA(M3)` —— 线性起家，中途回退纯 GQA，最后转向自研稀疏。
+
+---
+
+# 第三部分：历史发展进程
+
+| 阶段 | 时间 | 标志事件 |
+|------|------|---------|
+| **GQA 时代** | 2023 – 2024 上半 | 全行业 GQA 标配；KV Cache 压缩靠「减 head」 |
+| **MLA 诞生** | 2024.05 | DeepSeek-V2 提出 MLA，低秩压缩 + 解耦 RoPE，性能反超 MHA |
+| **MLA 扩散验证** | 2024.12 – 2025 | DeepSeek-V3（MLA+MoE+MTP）规模化；Kimi K2（2025.07）、GLM-5（2026.02）跟进 MLA |
+| **稀疏注意力登场** | 2025 下半 | NSA 论文（2025.02）→ DeepSeek-V3.2-Exp 落地 `DSA`（2025.09）；MiniMax-01 早用 Lightning |
+| **线性 / 混合爆发** | 2025.09 – 2026 | Qwen3-Next 首创 `GDN` 3:1 混合（2025.09）；Kimi Linear（KDA+MLA）；GLM-5.3-Flash `KDA+DSA` |
+| **全线混合 + 百万上下文** | 2026 | DeepSeek V4 `CSA+HCA`；Kimi K3 `KDA+GatedMLA`；Qwen4；全部冲 1M ctx |
+
+## 三条规律（本质结论）
+
+1. **起点两极**：DeepSeek、Kimi 从**压缩（MLA）**起家；Qwen、MiniMax 从**GQA / 线性**起家；GLM 半路补 MLA。所以「是不是 MLA 派」从一开始就分了两拨。
+2. **收敛同向**：无论起点如何，2026 全都在做**「线性层 + 稀疏/全注意力」混合**——压缩、稀疏、线性三条轴被组合使用，没有一家是单条路线。
+3. **组合的演进顺序**普遍是：`压缩 → 压缩+稀疏 → 再加线性`。先解决「每个 KV 多大」，再解决「读几个」，最后用线性层处理「要不要按 token 存」。
+
+> ⚠️ 说明：2026 年这些模型迭代极快，个别 Flash / 小尺寸版本的层配比和确切发布日期可能微调，具体以各家官方技术报告 / 模型卡为准。
+
+---
+
+# 第四部分：MLA 章节论文优先级排序
+
+基于**对 MLA 机制的原创性贡献、思想突破性、工业落地价值**三个维度，将 Awesome-LLM-Inference 中 MLA 章节的 14 篇论文/项目按 **MLA 理论演进 → MLA 生态迁移 → MLA 工程落地** 三大脉络分为三级。
+
+> 该章节是 Awesome-LLM-Inference 中唯一以**单一架构创新**命名的专题，反映了 MLA 已成为大模型注意力机制的新范式。14 篇作品构成 DeepSeek 全栈工程能力（算法-算子-通信-存储）的完整剖面。
 
 ## 一、必读（6 篇）— MLA 奠基 / 思想突破 / 工业落地标杆
 
@@ -86,8 +162,6 @@ DeepSeek-V2 → DeepSeek-V3 → DeepSeek-NSA
   → 理解 MLA 矩阵吸收（Absorb）机制如何转化为 GPU 内核优化
 ```
 
----
-
 ## 二、补充（4 篇）— 生态扩展 / 工程支撑 / 系统视角
 
 | 序号 | 论文/项目 | 时间 | 类型 | 机构 | 理由 |
@@ -149,8 +223,6 @@ DeepSeek-V2 → DeepSeek-V3 → DeepSeek-NSA
 | 2 | **X-EcoMLA** | 第三种迁移方案，补全迁移方法对比谱系 |
 | 3 | **推理系统概览（博客）** | 系统视角，快速理解 MLA 在完整推理栈中的定位 |
 
----
-
 ## 三、非必要（4 篇）— 与 MLA 关联度低 / 纯基础设施
 
 > 这四个项目虽列于 MLA 章节，但实为 DeepSeek 开源周的通用基础设施，与 MLA 机制本身无直接技术关联，对理解 MLA 帮助有限。建议在「Multi-GPUs/Multi-Nodes Parallelism」「GEMM/Tensor Cores」等章节交叉阅读。
@@ -174,8 +246,6 @@ DeepSeek-V2 → DeepSeek-V3 → DeepSeek-NSA
 ```
 
 若关注 DeepSeek 完整工程栈，可结合「推理系统概览博客」一并阅读；若仅关注 MLA 机制本身，可跳过。
-
----
 
 ## 总览
 
@@ -204,7 +274,7 @@ DeepSeek-V2 → DeepSeek-V3 → DeepSeek-NSA
 
 ### 与其他章节的交叉阅读
 
-- **架构级 KV 缩减**：MQA / GQA（位于「IO/FLOPs-Aware Attention」章节 L263/L269）是 MLA 的前身，理解 GQA 有助于理解 MLA 的优势
-- **KV Cache 调度**：PagedAttention / vLLM（位于「KV Cache Scheduling」章节 L314）是 MLA 推理部署的内存管理基座
+- **架构级 KV 缩减**：MQA / GQA（位于「IO/FLOPs-Aware Attention」章节）是 MLA 的前身，理解 GQA 有助于理解 MLA 的优势
+- **KV Cache 调度**：PagedAttention / vLLM（位于「KV Cache Scheduling」章节）是 MLA 推理部署的内存管理基座
 - **流水线并行**：DualPipe 应去「Multi-GPUs Parallelism」章节与 Ring Attention / Megatron-LM 对照阅读
 - **GEMM 优化**：DeepGEMM 应去「GEMM/Tensor Cores」章节与 CUTLASS / MARLIN 对照阅读
