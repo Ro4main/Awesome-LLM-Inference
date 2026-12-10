@@ -29,7 +29,7 @@
 - **正交不代表等价**：三条轴可叠加，但叠加机制不同：
   - 压缩 × 稀疏：同一份 cache 上层内直接叠（DSA 在 MLA 的 latent 上做选择）→ DeepSeek V3.2 / V4
   - 线性 × 全注意力：层间混合，不是层内叠加（KDA 层与 MLA/GQA 层交替）→ Kimi K3、Qwen3.8
-- **补充第四轴（较弱）**：跨层 / 深度共享（YOCO、CLA、MiniCache：多层共用 KV），目前多见于研究，暂非主力。
+- **补充第四轴（正在工程化）**：跨层 / 深度共享（YOCO、CLA、MiniCache：多层共用 KV）。DeepSeek-V4.1-Flash 的 `CSA2` 已用「跨层复用 global KV 与 Top-K 索引」把它落地，与稀疏、压缩叠加使用。
 
 ---
 
@@ -37,21 +37,33 @@
 
 | 厂商 | 压缩路线（缩每 token 体积） | 稀疏路线（省保留 / 读取） | 线性路线（消增长缓存） | 最新主力 |
 |------|------|------|------|------|
-| **DeepSeek** | V2 `MLA` → V3 `MLA+MoE` | V3.2 `DSA` → V4 `CSA+HCA` | V4.1-Flash 引入 `SWA`（滑窗，非纯线性） | V4-Pro / V4.1-Flash（2026.04/09，1M ctx） |
-| **GLM 智谱** | GLM-5 `MLA` + Muon Split | GLM-5.2 / 5.3 `DSA` | GLM-5.3-Flash `KDA` | GLM-5.4（Loop Transformer） |
-| **Kimi 月之暗面** | K2 / 2.5 / 2.6 `MLA` → K3 `Gated MLA` | K3.1 `Gated DSA` | K3 `KDA` | K3.1 Pro（2026.10） |
-| **Qwen 阿里** | 从未用 MLA（Qwen3 起是 `GQA`） | Qwen3.8 `QSA` / `GQA` | Qwen3-Next → 3.5 → 3.8 `GDN`（Gated DeltaNet） | Qwen4-Max（2026.11）/ 开源 Qwen3.8 |
-| **MiniMax** | M2 `GQA`（唯一的纯全注意力） | M3 `MSA`（自研稀疏） | MiniMax-01 / M1 `Lightning Attention` | M3（2026.06） |
+| **DeepSeek** | V2 `MLA` → V3 `MLA+MoE` | V3.2 `DSA` → V4 `CSA+HCA` | 无（V4.1-Flash 用 `SWA` 滑窗，非线性） | V4.1-Flash（2026.09，SWA+CSA2+跨层复用）/ V4-Pro（1M ctx） |
+| **GLM 智谱** | GLM-5 `MLA` + Muon Split | GLM-5.2/5.3 `DSA` → GLM-5.4 `DSA` | GLM-5.3-Flash `KDA` | GLM-5.4（2026，Loop Transformer + DSA，无线性） |
+| **Kimi 月之暗面** | K2/2.5/2.6 `MLA` → K3 `Gated MLA`（24 层） | K3.1 给这 24 层加 `DSA` | K3/K3.1 `KDA`（69 层） | K3.1 Pro（2026.10，线性+压缩+稀疏三轴） |
+| **Qwen 阿里** | 从未用 MLA（Qwen3 起是 `GQA`） | Qwen3.8 `QSA`/`GQA` → Qwen4 `QSA`（1/4 层） | Qwen3-Next→3.5→3.8 `GDN` → Qwen4 `GDN`（3/4 层） | Qwen4-Max（2026.11，GDN+QSA） |
+| **MiniMax** | M2 `GQA` → M4 `MQA`（共享 KV，粗粒度，非 MLA 低秩） | M3 `MSA` → M4 `MSA2` | MiniMax-01/M1 `Lightning`（M2 起弃用） | M4（2026.12，纯稀疏，无线性） |
 
 > 注：压缩这一列把 GQA 也算进来，因为它和 MLA 是同一根轴（都在「缩每 token 体积」）。
 
+## 最新旗舰版本三轴速查（2026 末）
+
+| 模型 | 线性 | 稀疏 | 单 token 压缩（MLA 式潜变量） | 额外结构 | 定位 |
+|------|:---:|:---:|:---:|------|------|
+| **Qwen4-Max**（2.4T，2026.11） | ✅ GDN 3/4 层 | ✅ QSA 1/4 层 | ❌ 无（GDN 固定态 + QSA 块稀疏，非低秩） | Gated Residual 四路残差 | 线性 + 稀疏 |
+| **GLM-5.4**（2026） | ❌ 无 | ✅ DSA | ◑ 承自 DSA/MLA 血统，本代无新增 | Loop Transformer（28 层循环复用、索引复用） | 稀疏 + 循环深度 |
+| **Kimi K3.1 Pro**（2026.10） | ✅ KDA 69 层 | ✅ DSA（加到 24 个注意力层） | ✅ Gated MLA 24 层（真·低秩 latent） | AttnRes | 线性 + 压缩 + 稀疏（三轴全占） |
+| **DeepSeek V4.1 Flash**（2026.09） | ❌ 无 | ✅ CSA2 + 前 2 层 SWA | ✅ CSA2 压缩 KV（latent + 跨层复用） | Causal-Encoder-Decoder、单趟 mHC | 稀疏 + 压缩 + 跨层复用 |
+| **MiniMax-M4**（2026.12） | ❌ 无 | ✅ MSA2（16-token 块，选 128 块≈2048 token） | ◑ MQA 共享 KV（粗粒度，非低秩） | MFlashKV（KV 卸载 SSD）、2 层 lookahead | 纯稀疏 + MQA 式压缩 |
+
+> 关键区分：「线性 + 稀疏」只精确描述 **Qwen4 / Kimi K3.1**；GLM-5.4、DeepSeek V4.1、MiniMax-M4 都**没有线性层**，是「稀疏（+压缩）」为主。而「单 token 低秩压缩」这条 MLA 特征——**Kimi（Gated MLA）与 DeepSeek（CSA2 latent）保留，Qwen 用 GDN/QSA 替代，GLM 是继承、MiniMax 只做到 MQA 粒度**。
+
 ## 每家演进轨迹（一句话一条）
 
-- **DeepSeek**：`GQA → MLA(V2) → MLA+MoE(V3) → +DSA(V3.2) → CSA+HCA(V4)` —— 始终在压缩血统上叠稀疏，最「纯种 MLA 派」。
-- **GLM**：`GQA(4/4.5/4.6) → MLA(5) → DSA(5.2/5.3) → KDA+DSA(5.3-Flash)` —— 中途补上 MLA，再稀疏、再线性，路径最「补课」。
-- **Kimi**：`MLA(K2/2.5/2.6) → KDA+GatedMLA(K3) → KDA+GatedDSA(K3.1)` —— MLA 起家，转向「线性为主 + MLA 保底」的混合。
-- **Qwen**：`GQA(Qwen3) → GDN混合(3-Next) → GDN+QSA/GQA(3.8)` —— 从未走 MLA，从 GQA 直接跳到线性混合。
-- **MiniMax**：`Lightning混合(01/M1) → GQA(M2) → MSA(M3)` —— 线性起家，中途回退纯 GQA，最后转向自研稀疏。
+- **DeepSeek**：`GQA → MLA(V2) → MLA+MoE(V3) → +DSA(V3.2) → CSA+HCA(V4) → SWA+CSA2+跨层复用(V4.1-Flash)` —— 始终在压缩血统上叠稀疏，最「纯种 MLA 派」，且不引入线性层。
+- **GLM**：`GQA(4/4.5/4.6) → MLA(5) → DSA(5.2/5.3) → KDA+DSA(5.3-Flash) → DSA+Loop(5.4)` —— 中途补上 MLA，再稀疏、再线性，最新用 Loop Transformer 换「免费加深」，路径最「补课」。
+- **Kimi**：`MLA(K2/2.5/2.6) → KDA+GatedMLA(K3) → KDA+GatedMLA+DSA(K3.1)` —— MLA 起家，转向「线性为主 + MLA 保底 + 稀疏」三轴叠加。
+- **Qwen**：`GQA(Qwen3) → GDN混合(3-Next) → GDN+QSA/GQA(3.8) → GDN+QSA(Qwen4)` —— 从未走 MLA，从 GQA 直接跳到线性 + 稀疏混合。
+- **MiniMax**：`Lightning混合(01/M1) → GQA(M2) → MSA(M3) → MSA2+MQA(M4)` —— 线性起家却中途放弃，M3/M4 走纯稀疏 + MQA 粗压缩，五家里唯一始终不碰 MLA。
 
 ---
 
@@ -64,7 +76,7 @@
 | **MLA 扩散验证** | 2024.12 – 2025 | DeepSeek-V3（MLA+MoE+MTP）规模化；Kimi K2（2025.07）、GLM-5（2026.02）跟进 MLA |
 | **稀疏注意力登场** | 2025 下半 | NSA 论文（2025.02）→ DeepSeek-V3.2-Exp 落地 `DSA`（2025.09）；MiniMax-01 早用 Lightning |
 | **线性 / 混合爆发** | 2025.09 – 2026 | Qwen3-Next 首创 `GDN` 3:1 混合（2025.09）；Kimi Linear（KDA+MLA）；GLM-5.3-Flash `KDA+DSA` |
-| **全线混合 + 百万上下文** | 2026 | DeepSeek V4 `CSA+HCA`；Kimi K3 `KDA+GatedMLA`；Qwen4；全部冲 1M ctx |
+| **全线混合 + 百万上下文** | 2026 | DeepSeek V4 `CSA+HCA` / V4.1-Flash `SWA+CSA2`；Kimi K3.1 `KDA+GatedMLA+DSA`；Qwen4 `GDN+QSA`；GLM-5.4 `Loop+DSA`；MiniMax-M4 `MSA2`；全部冲 1M ctx |
 
 ## 三条规律（本质结论）
 
